@@ -1,0 +1,806 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>15km Enclosed Area & Monorail</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #000;
+            font-family: 'Inter', sans-serif;
+        }
+        #blocker {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            background-color: rgba(0,0,0,0.6);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            z-index: 10;
+            transition: opacity 0.3s;
+        }
+        #instructions {
+            text-align: center;
+            color: #ffffff;
+            cursor: pointer;
+        }
+        #crosshair {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            width: 20px;
+            height: 20px;
+            transform: translate(-50%, -50%);
+            pointer-events: none;
+            z-index: 5;
+        }
+        #crosshair::before, #crosshair::after {
+            content: "";
+            position: absolute;
+            background-color: rgba(255, 255, 255, 0.7);
+        }
+        #crosshair::before {
+            top: 9px; left: 0; width: 20px; height: 2px;
+        }
+        #crosshair::after {
+            top: 0; left: 9px; width: 2px; height: 20px;
+        }
+        .ui-popup {
+            position: absolute;
+            bottom: 4rem;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(0, 0, 0, 0.8);
+            border-radius: 12px;
+            padding: 1rem 2rem;
+            text-align: center;
+            pointer-events: none;
+            z-index: 20;
+            display: none;
+            box-shadow: 0 0 20px rgba(0,0,0,0.5);
+            border: 1px solid;
+            letter-spacing: 0.05em;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="blocker">
+        <div id="instructions" class="bg-gray-900/90 p-8 rounded-2xl border border-gray-700 shadow-2xl backdrop-blur-md max-w-lg">
+            <h1 class="text-4xl font-bold mb-2 text-blue-400 tracking-tight">THE 15KM ZONE</h1>
+            <p class="text-md text-gray-300 mb-6">Explore a massive enclosed 30km x 30km valley.<br>Discover the Central Tower and the Maglev Monorail.</p>
+            <div class="grid grid-cols-2 gap-4 text-sm text-gray-400 text-left bg-gray-800/60 p-5 rounded-xl border border-gray-700">
+                <div><span class="font-bold text-white bg-gray-700 px-2 py-1 rounded">W A S D</span> Move</div>
+                <div><span class="font-bold text-white bg-gray-700 px-2 py-1 rounded">Mouse</span> Look</div>
+                <div><span class="font-bold text-white bg-gray-700 px-2 py-1 rounded">SPACE</span> Jump / Dismount</div>
+                <div><span class="font-bold text-white bg-gray-700 px-2 py-1 rounded">SHIFT</span> Sprint</div>
+                <div class="col-span-2 pt-2 border-t border-gray-700 mt-1">
+                    <span class="font-bold text-white bg-gray-700 px-2 py-1 rounded">E</span> Toggle Elevator &nbsp;|&nbsp; 
+                    <span class="font-bold text-white bg-gray-700 px-2 py-1 rounded">F</span> Board Train
+                </div>
+            </div>
+            <p class="mt-8 text-xl font-semibold animate-pulse text-green-400">Click anywhere to deploy</p>
+        </div>
+    </div>
+    
+    <div id="crosshair"></div>
+
+    <div id="elevator-ui" class="ui-popup text-green-400 border-green-500 shadow-[0_0_20px_rgba(0,255,100,0.3)] text-xl font-bold">
+        PRESS [ E ] TO TOGGLE EXPRESS ELEVATOR
+    </div>
+
+    <div id="train-ui" class="ui-popup text-cyan-400 border-cyan-500 shadow-[0_0_20px_rgba(0,255,255,0.3)] text-xl font-bold">
+        PRESS [ F ] TO BOARD MAGLEV TRAIN
+    </div>
+
+    <div id="train-riding-ui" class="absolute top-8 left-1/2 transform -translate-x-1/2 bg-cyan-900/80 text-cyan-100 px-6 py-2 rounded-full border border-cyan-500 shadow-[0_0_15px_rgba(0,255,255,0.4)] z-20 text-sm font-semibold pointer-events-none hidden tracking-widest uppercase">
+        Train Transit Active - Press SPACE to Dismount
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/PointerLockControls.js"></script>
+
+    <script>
+        let camera, scene, renderer, controls;
+        let raycaster;
+
+        let moveForward = false;
+        let moveBackward = false;
+        let moveLeft = false;
+        let moveRight = false;
+        let isSprinting = false;
+        let canJump = false;
+
+        let elevator;
+        let elevatorState = 0; // 0: bottom, 1: moving up, 2: top, 3: moving down
+
+        // Train System Variables
+        const TRACK_RADIUS = 8000;
+        let trainPath;
+        const trainCars = [];
+        let trainProgress = 0;
+        let isRidingTrain = false;
+        let ridingCarIndex = -1;
+        const TRAIN_SPEED = 0.00015; // Speed multiplier for curve progression
+
+        let prevTime = performance.now();
+        const velocity = new THREE.Vector3();
+        const direction = new THREE.Vector3();
+        
+        const BOUNDARY_LIMIT = 14995; 
+
+        function getElevation(x, z) {
+            // General rolling hills
+            let elevation = Math.sin(x * 0.0002) * Math.cos(z * 0.0002) * 600;
+            elevation += Math.sin(x * 0.0005) * 150;
+            elevation += Math.sin(z * 0.0005 + 2.0) * 150;
+
+            // Winding country road path
+            const roadX = Math.sin(z * 0.0004) * 2000 + Math.sin(z * 0.00015) * 4000;
+            const distToRoad = Math.abs(x - roadX);
+            const roadWidth = 60;
+            const roadBlend = 250;
+
+            if (distToRoad < roadWidth + roadBlend) {
+                const roadHeight = Math.sin(z * 0.0001) * 200;
+                if (distToRoad < roadWidth) {
+                    elevation = roadHeight;
+                } else {
+                    const t = (distToRoad - roadWidth) / roadBlend;
+                    const smoothT = t * t * (3 - 2 * t);
+                    elevation = roadHeight * (1 - smoothT) + elevation * smoothT;
+                }
+            }
+
+            // Massive Circular Train Track Path carving through terrain
+            const distToCenter = Math.sqrt(x*x + z*z);
+            const distToTrack = Math.abs(distToCenter - TRACK_RADIUS);
+            const trackWidth = 60; // Wide graded area for the track bed
+            const trackBlend = 400; // Deep blend into surrounding terrain
+
+            if (distToTrack < trackWidth + trackBlend) {
+                let angle = Math.atan2(z, x);
+                // The track has its own gradual undulating height, mostly elevated
+                let trackHeight = 150 + Math.sin(angle * 2) * 80; 
+
+                if (distToTrack < trackWidth) {
+                    // Overwrite elevation completely under the track bed
+                    elevation = trackHeight;
+                } else {
+                    // Blend terrain into the track bed height
+                    const t = (distToTrack - trackWidth) / trackBlend;
+                    const smoothT = t * t * (3 - 2 * t);
+                    // Use a priority blend: if track is carving through a hill, it forms a canyon. 
+                    // If over a valley, it forms an embankment.
+                    elevation = trackHeight * (1 - smoothT) + elevation * smoothT;
+                }
+            }
+
+            return elevation;
+        }
+
+        function getTowerRadius(yRelative) {
+            let t = yRelative / 2500;
+            if (t < 0) t = 0;
+            if (t > 1) t = 1;
+            return (1-t)*(1-t)*180 + 2*(1-t)*t*(-10) + t*t*130;
+        }
+
+        class MaglevTrackCurve extends THREE.Curve {
+            constructor(scale = 1) {
+                super();
+                this.scale = scale;
+            }
+            getPoint(t, optionalTarget = new THREE.Vector3()) {
+                const angle = t * Math.PI * 2;
+                const x = Math.cos(angle) * TRACK_RADIUS;
+                const z = Math.sin(angle) * TRACK_RADIUS;
+                // Match the track bed height defined in getElevation, plus offset for the physical rail structure
+                const y = 150 + Math.sin(angle * 2) * 80 + 5; 
+                return optionalTarget.set(x, y, z).multiplyScalar(this.scale);
+            }
+        }
+
+        init();
+        animate();
+
+        function init() {
+            camera = new THREE.PerspectiveCamera( 75, window.innerWidth / window.innerHeight, 1, 40000 );
+            camera.position.set(0, getElevation(0, 1000) + 10, 1000); 
+
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color( 0xaaccee ); 
+            scene.fog = new THREE.FogExp2( 0xaaccee, 0.00008 ); 
+
+            const hemiLight = new THREE.HemisphereLight( 0xffffff, 0x445533, 0.6 ); 
+            hemiLight.position.set( 0, 1000, 0 );
+            scene.add( hemiLight );
+
+            const dirLight = new THREE.DirectionalLight( 0xffffee, 1.0 ); 
+            dirLight.position.set( -5000, 4000, 5000 );
+            dirLight.castShadow = true;
+            dirLight.shadow.camera.top = 2000;
+            dirLight.shadow.camera.bottom = -2000;
+            dirLight.shadow.camera.left = -2000;
+            dirLight.shadow.camera.right = 2000;
+            dirLight.shadow.camera.near = 0.1;
+            dirLight.shadow.camera.far = 15000;
+            dirLight.shadow.mapSize.width = 2048;
+            dirLight.shadow.mapSize.height = 2048;
+            scene.add( dirLight );
+
+            controls = new THREE.PointerLockControls( camera, document.body );
+
+            const blocker = document.getElementById( 'blocker' );
+            const instructions = document.getElementById( 'instructions' );
+
+            instructions.addEventListener( 'click', function () {
+                controls.lock();
+            } );
+
+            controls.addEventListener( 'lock', function () {
+                instructions.style.display = 'none';
+                blocker.style.display = 'none';
+            } );
+
+            controls.addEventListener( 'unlock', function () {
+                blocker.style.display = 'flex';
+                instructions.style.display = 'block';
+            } );
+
+            scene.add( controls.getObject() );
+
+            const onKeyDown = function ( event ) {
+                switch ( event.code ) {
+                    case 'ArrowUp': case 'KeyW': moveForward = true; break;
+                    case 'ArrowLeft': case 'KeyA': moveLeft = true; break;
+                    case 'ArrowDown': case 'KeyS': moveBackward = true; break;
+                    case 'ArrowRight': case 'KeyD': moveRight = true; break;
+                    case 'Space':
+                        if (isRidingTrain) {
+                            // Dismount train
+                            isRidingTrain = false;
+                            velocity.y += 100; // Small hop off
+                            document.getElementById('train-riding-ui').style.display = 'none';
+                        } else if ( canJump === true ) {
+                            velocity.y += 150; 
+                        }
+                        canJump = false;
+                        break;
+                    case 'ShiftLeft': case 'ShiftRight': isSprinting = true; break;
+                    case 'KeyE':
+                        const eDx = controls.getObject().position.x;
+                        const eDz = controls.getObject().position.z;
+                        if (Math.sqrt(eDx*eDx + eDz*eDz) < 45) {
+                            if (elevatorState === 0) elevatorState = 1;
+                            else if (elevatorState === 2) elevatorState = 3;
+                            else if (elevatorState === 1) elevatorState = 3;
+                            else if (elevatorState === 3) elevatorState = 1;
+                        }
+                        break;
+                    case 'KeyF':
+                        if (ridingCarIndex !== -1 && !isRidingTrain) {
+                            isRidingTrain = true;
+                            velocity.set(0,0,0); // Reset momentum
+                            document.getElementById('train-riding-ui').style.display = 'block';
+                        }
+                        break;
+                }
+            };
+
+            const onKeyUp = function ( event ) {
+                switch ( event.code ) {
+                    case 'ArrowUp': case 'KeyW': moveForward = false; break;
+                    case 'ArrowLeft': case 'KeyA': moveLeft = false; break;
+                    case 'ArrowDown': case 'KeyS': moveBackward = false; break;
+                    case 'ArrowRight': case 'KeyD': moveRight = false; break;
+                    case 'ShiftLeft': case 'ShiftRight': isSprinting = false; break;
+                }
+            };
+
+            document.addEventListener( 'keydown', onKeyDown );
+            document.addEventListener( 'keyup', onKeyUp );
+
+            const floorGeometry = new THREE.PlaneGeometry( 30000, 30000, 800, 800 ); // Increased res for track
+            floorGeometry.rotateX( - Math.PI / 2 );
+
+            const pos = floorGeometry.attributes.position;
+            const colors = [];
+            const color = new THREE.Color();
+
+            for (let i = 0; i < pos.count; i++) {
+                let x = pos.getX(i);
+                let z = pos.getZ(i);
+                let y = getElevation(x, z);
+                pos.setY(i, y);
+
+                const roadX = Math.sin(z * 0.0004) * 2000 + Math.sin(z * 0.00015) * 4000;
+                const distToRoad = Math.abs(x - roadX);
+                
+                const distToCenter = Math.sqrt(x*x + z*z);
+                const distToTrack = Math.abs(distToCenter - TRACK_RADIUS);
+
+                // Priority coloring: Track bed > Road > Fields
+                if (distToTrack < 15) {
+                    color.setHex(0x222222); // Dark concrete/metal base for track
+                } else if (distToTrack < 40) {
+                    color.setHex(0x5a6066); // Gravel/concrete grading around track
+                } else if (distToRoad < 25) {
+                    color.setHex(0x666666); // Asphalt Road
+                } else if (distToRoad < 45) {
+                    color.setHex(0xa69886); // Dirt/Gravel Shoulder
+                } else {
+                    let gridX = Math.floor((x + Math.sin(z * 0.001) * 500) / 800);
+                    let gridZ = Math.floor((z + Math.sin(x * 0.001) * 500) / 800);
+                    let fieldType = Math.abs(Math.sin(gridX * 2.34 + gridZ * 1.54));
+
+                    if (fieldType > 0.8) color.setHex(0x8c7c50); 
+                    else if (fieldType > 0.5) color.setHex(0x8fb043); 
+                    else if (fieldType > 0.2) color.setHex(0x567d26); 
+                    else color.setHex(0x6a9e33); 
+                    
+                    if (y > 200) {
+                        const blend = Math.min((y - 200) / 400, 1);
+                        color.lerp(new THREE.Color(0x38541a), blend); 
+                    }
+                }
+                colors.push(color.r, color.g, color.b);
+            }
+
+            floorGeometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+            floorGeometry.computeVertexNormals();
+
+            const floorMaterial = new THREE.MeshLambertMaterial({ vertexColors: true });
+            const floor = new THREE.Mesh( floorGeometry, floorMaterial );
+            floor.receiveShadow = true;
+            scene.add( floor );
+
+            const trunkGeo = new THREE.CylinderGeometry(4, 7, 30, 5);
+            const leavesGeo = new THREE.SphereGeometry(20, 8, 8);
+            leavesGeo.translate(0, 25, 0);
+            
+            const treeCount = 20000;
+            const trunkMat = new THREE.MeshLambertMaterial({ color: 0x3d3023 });
+            const leavesMat = new THREE.MeshLambertMaterial({ color: 0x223b11 });
+            
+            const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCount);
+            const leaves = new THREE.InstancedMesh(leavesGeo, leavesMat, treeCount);
+            
+            const dummy = new THREE.Object3D();
+            let treeIndex = 0;
+            
+            for(let i=0; i<60000; i++) {
+                if(treeIndex >= treeCount) break;
+                
+                let tx = (Math.random() - 0.5) * 28000;
+                let tz = (Math.random() - 0.5) * 28000;
+                let ty = getElevation(tx, tz);
+                
+                const roadX = Math.sin(tz * 0.0004) * 2000 + Math.sin(tz * 0.00015) * 4000;
+                const distToRoad = Math.abs(tx - roadX);
+                const distToTrack = Math.abs(Math.sqrt(tx*tx + tz*tz) - TRACK_RADIUS);
+                
+                let forestNoise = Math.sin(tx * 0.002) * Math.cos(tz * 0.002) + Math.sin(tx * 0.005 + tz * 0.005) * 0.5;
+                
+                // Clear trees away from road AND track
+                if(distToRoad > 150 && distToTrack > 80 && (forestNoise > 0.3 || Math.random() < 0.02)) {
+                    let scale = 0.5 + Math.random() * 1.0;
+                    dummy.position.set(tx, ty, tz); 
+                    dummy.scale.set(scale, scale, scale);
+                    dummy.rotation.y = Math.random() * Math.PI;
+                    dummy.updateMatrix();
+                    
+                    trunks.setMatrixAt(treeIndex, dummy.matrix);
+                    leaves.setMatrixAt(treeIndex, dummy.matrix);
+                    treeIndex++;
+                }
+            }
+            scene.add(trunks);
+            scene.add(leaves);
+
+            buildMountainWalls();
+            buildTower();
+            buildTrainSystem();
+
+            renderer = new THREE.WebGLRenderer( { antialias: true } );
+            renderer.setPixelRatio( window.devicePixelRatio );
+            renderer.setSize( window.innerWidth, window.innerHeight );
+            renderer.shadowMap.enabled = true;
+            document.body.appendChild( renderer.domElement );
+            window.addEventListener( 'resize', onWindowResize );
+        }
+
+        function buildTrainSystem() {
+            trainPath = new MaglevTrackCurve();
+
+            // 1. Build the physical continuous rail track
+            const trackGeo = new THREE.TubeGeometry(trainPath, 1500, 6, 8, true);
+            const trackMat = new THREE.MeshLambertMaterial({ color: 0x999999, emissive: 0x111111 });
+            const railTrack = new THREE.Mesh(trackGeo, trackMat);
+            scene.add(railTrack);
+
+            // Add support pillars occasionally
+            const pillarGeo = new THREE.CylinderGeometry(4, 4, 300, 8);
+            const pillarMat = new THREE.MeshLambertMaterial({color: 0x666666});
+            const pillarInst = new THREE.InstancedMesh(pillarGeo, pillarMat, 200);
+            const dummy = new THREE.Object3D();
+            
+            for(let i=0; i<200; i++) {
+                let t = i / 200;
+                let pos = trainPath.getPoint(t);
+                let groundY = getElevation(pos.x, pos.z);
+                // Position pillar halfway between ground and track
+                dummy.position.set(pos.x, (pos.y + groundY)/2, pos.z);
+                // Scale height to bridge the gap
+                dummy.scale.y = Math.max((pos.y - groundY) / 300, 0.01);
+                dummy.updateMatrix();
+                pillarInst.setMatrixAt(i, dummy.matrix);
+            }
+            scene.add(pillarInst);
+
+            // 2. Build the Maglev Train
+            const trainGroupMat = new THREE.MeshStandardMaterial({ 
+                color: 0xeeeeee, 
+                metalness: 0.8, 
+                roughness: 0.2 
+            });
+            const trimMat = new THREE.MeshStandardMaterial({ color: 0x00ccff, emissive: 0x0055aa });
+            const darkGlassMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.1 });
+
+            function createCarGeometry(isLoco) {
+                const group = new THREE.Group();
+                
+                // Main body
+                const bodyGeo = new THREE.BoxGeometry(22, 28, isLoco ? 80 : 70);
+                const body = new THREE.Mesh(bodyGeo, trainGroupMat);
+                body.position.y = 15; // Hover above track
+                group.add(body);
+
+                // Trim/Stripe
+                const stripeGeo = new THREE.BoxGeometry(23, 4, isLoco ? 80 : 70);
+                const stripe = new THREE.Mesh(stripeGeo, trimMat);
+                stripe.position.y = 10;
+                group.add(stripe);
+
+                if (isLoco) {
+                    // Aerodynamic nose
+                    const noseGeo = new THREE.CylinderGeometry(0, 11.5, 30, 16);
+                    noseGeo.rotateX(Math.PI / 2);
+                    noseGeo.scale(1, 1.2, 1);
+                    const nose = new THREE.Mesh(noseGeo, trainGroupMat);
+                    nose.position.set(0, 15, 55);
+                    group.add(nose);
+                    
+                    // Cockpit window
+                    const winGeo = new THREE.BoxGeometry(18, 10, 10);
+                    const win = new THREE.Mesh(winGeo, darkGlassMat);
+                    win.position.set(0, 22, 40);
+                    group.add(win);
+                } else {
+                    // Side windows
+                    const winGeo = new THREE.BoxGeometry(22.5, 8, 50);
+                    const win = new THREE.Mesh(winGeo, darkGlassMat);
+                    win.position.y = 20;
+                    group.add(win);
+                }
+                
+                // Track wrapping magnet assemblies (bottom)
+                const magnetGeo = new THREE.BoxGeometry(16, 15, isLoco ? 60 : 50);
+                const magnet = new THREE.Mesh(magnetGeo, new THREE.MeshLambertMaterial({color: 0x333333}));
+                magnet.position.y = 0;
+                group.add(magnet);
+
+                return group;
+            }
+
+            // Assemble train: 1 Loco + 4 Cars + 1 Rear Loco
+            const carTypes = [true, false, false, false, false, true];
+            
+            carTypes.forEach((isLoco, index) => {
+                const car = createCarGeometry(isLoco);
+                // Rotate rear loco to face backward
+                if (index === carTypes.length - 1) {
+                    car.rotation.y = Math.PI;
+                }
+                scene.add(car);
+                trainCars.push(car);
+            });
+        }
+
+        function buildMountainWalls() {
+            function createMountainWall() {
+                const width = 35000;
+                const height = 6000; 
+                const geo = new THREE.PlaneGeometry(width, height, 256, 64);
+                const pos = geo.attributes.position;
+                const colors = [];
+                const color = new THREE.Color();
+                
+                for (let i = 0; i < pos.count; i++) {
+                    let x = pos.getX(i);
+                    let y = pos.getY(i); 
+                    let worldY = y + 1000; 
+                    let ny = (y + height / 2) / height; 
+                    
+                    let peakNoise = Math.sin(x * 0.0002) * 1500 + Math.sin(x * 0.0005) * 700 + Math.sin(x * 0.001) * 300;
+                    let detailNoise = (Math.random() - 0.5) * 150 * ny; 
+                    
+                    let z = 0;
+                    if (worldY > 1000) {
+                        let slopeNy = (worldY - 1000) / 3000; 
+                        z = -slopeNy * 2500 + peakNoise * slopeNy + detailNoise;
+                    }
+                    pos.setZ(i, z);
+                    
+                    let worldHeight = worldY + (worldY > 1000 ? detailNoise : 0);
+                    if (worldHeight > 2500 + Math.random() * 300) color.setHex(0xffffff); 
+                    else if (worldHeight > 800 + Math.random() * 200) color.setHex(0x666666); 
+                    else color.setHex(0x3a5a2e); 
+                    
+                    colors.push(color.r, color.g, color.b);
+                }
+                
+                geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+                geo.computeVertexNormals();
+                
+                return new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.FrontSide, flatShading: true }));
+            }
+
+            const h = 1000;
+            const wN = createMountainWall(); wN.position.set( 0, h, -15000 ); scene.add( wN );
+            const wS = createMountainWall(); wS.position.set( 0, h, 15000 ); wS.rotation.y = Math.PI; scene.add( wS );
+            const wE = createMountainWall(); wE.position.set( 15000, h, 0 ); wE.rotation.y = -Math.PI / 2; scene.add( wE );
+            const wW = createMountainWall(); wW.position.set( -15000, h, 0 ); wW.rotation.y = Math.PI / 2; scene.add( wW );
+        }
+
+        function buildTower() {
+            const base = getElevation(0, 0);
+            
+            const latGeo = new THREE.CylinderGeometry(1, 1, 2500, 64, 64, true); 
+            const pos = latGeo.attributes.position;
+            for (let i = 0; i < pos.count; i++) {
+                let y = pos.getY(i);
+                let r = getTowerRadius((y/2500 + 0.5) * 2500);
+                let angle = Math.atan2(pos.getZ(i), pos.getX(i)) + (y/2500 + 0.5) * Math.PI * 3;
+                pos.setXYZ(i, Math.cos(angle)*r, y, Math.sin(angle)*r);
+            }
+            latGeo.computeVertexNormals();
+
+            const lat = new THREE.Mesh(latGeo, new THREE.MeshLambertMaterial({ color: 0xffffff, wireframe: true, transparent: true, opacity: 0.8 }));
+            lat.position.y = base + 1250; scene.add(lat);
+
+            const glass = new THREE.Mesh(latGeo, new THREE.MeshLambertMaterial({ color: 0x111122, transparent: true, opacity: 0.7, side: THREE.DoubleSide }));
+            glass.position.y = base + 1250; glass.scale.set(0.98, 1, 0.98); scene.add(glass);
+
+            const pGeo = new THREE.CylinderGeometry(4, 4, 2500, 16);
+            const pMat = new THREE.MeshLambertMaterial({ color: 0x333333 });
+            [[-28, -28], [28, -28], [-28, 28], [28, 28]].forEach(p => {
+                const m = new THREE.Mesh(pGeo, pMat); m.position.set(p[0], base + 1250, p[1]); scene.add(m);
+            });
+
+            elevator = new THREE.Mesh(new THREE.CylinderGeometry(38, 38, 2, 32), new THREE.MeshLambertMaterial({ color: 0x00ffaa, emissive: 0x005522 }));
+            elevator.position.set(0, base + 2, 0); scene.add(elevator);
+
+            const rampGeo = new THREE.BufferGeometry();
+            const v=[], ind=[];
+            for(let i=0; i<=2450/300*64; i++){
+                let f=i/64, h=Math.min(f*300, 2450), a=f*Math.PI*2, c=Math.cos(a), s=Math.sin(a), r=getTowerRadius(h)-4;
+                v.push(c*40,h,s*40, c*r,h,s*r);
+            }
+            for(let i=0; i<v.length/6-1; i++){ let n=i*2; ind.push(n,n+1,n+2, n+1,n+3,n+2); }
+            rampGeo.setAttribute('position', new THREE.Float32BufferAttribute(v,3)); rampGeo.setIndex(ind); rampGeo.computeVertexNormals();
+            const ramp = new THREE.Mesh(rampGeo, new THREE.MeshLambertMaterial({color:0x888888, side:THREE.DoubleSide}));
+            ramp.position.y = base; scene.add(ramp);
+
+            const dShape = new THREE.Shape(); dShape.absarc(0,0,140,0,Math.PI*2,false);
+            const dHole = new THREE.Path(); dHole.absarc(0,0,40,0,Math.PI*2,true); dShape.holes.push(dHole);
+            const deck = new THREE.Mesh(new THREE.ExtrudeGeometry(dShape, {depth:20, bevelEnabled:false, curveSegments:64}), new THREE.MeshLambertMaterial({color:0xdddddd}));
+            deck.rotateX(Math.PI/2); deck.position.y = base + 2450; scene.add(deck);
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize( window.innerWidth, window.innerHeight );
+        }
+
+        function animate() {
+            requestAnimationFrame( animate );
+            const time = performance.now();
+            const delta = ( time - prevTime ) / 1000;
+
+            // --- ANIMATE TRAIN ---
+            if (trainCars.length > 0) {
+                trainProgress += TRAIN_SPEED * delta * 60; // Normalize speed to framerate
+                if (trainProgress > 1) trainProgress -= 1;
+
+                const CAR_SPACING = 0.0018; // t-value distance between cars
+
+                for (let i = 0; i < trainCars.length; i++) {
+                    let t = trainProgress - (i * CAR_SPACING);
+                    if (t < 0) t += 1;
+
+                    // Get position
+                    const pos = trainPath.getPoint(t);
+                    trainCars[i].position.copy(pos);
+
+                    // Calculate rotation by looking at a point slightly ahead
+                    let tNext = t + 0.0001;
+                    if (tNext > 1) tNext -= 1;
+                    const nextPos = trainPath.getPoint(tNext);
+                    
+                    // Rear locomotive faces backward visually, but structurally we still align it to the path
+                    // The visual flip was done during creation via rotation.y = PI.
+                    // lookAt naturally points Z+ forward.
+                    trainCars[i].lookAt(nextPos);
+                }
+            }
+
+            if ( controls.isLocked === true ) {
+                const currentPos = controls.getObject().position;
+
+                // --- TRAIN RIDING & INTERACTION LOGIC ---
+                const tUI = document.getElementById('train-ui');
+                if (!isRidingTrain) {
+                    ridingCarIndex = -1;
+                    let closestDist = Infinity;
+                    
+                    // Check distance to all train cars
+                    for (let i = 0; i < trainCars.length; i++) {
+                        // Ignore Y difference somewhat to allow boarding from ground or track bed
+                        let dx = currentPos.x - trainCars[i].position.x;
+                        let dz = currentPos.z - trainCars[i].position.z;
+                        let dist2D = Math.sqrt(dx*dx + dz*dz);
+                        let dy = Math.abs(currentPos.y - trainCars[i].position.y);
+                        
+                        if (dist2D < 40 && dy < 60) {
+                            ridingCarIndex = i;
+                            break;
+                        }
+                    }
+
+                    if (ridingCarIndex !== -1) {
+                        tUI.style.display = 'block';
+                    } else {
+                        tUI.style.display = 'none';
+                    }
+                } else {
+                    tUI.style.display = 'none';
+                    // Player is riding! Stick them to the roof of the active car
+                    if (ridingCarIndex !== -1 && trainCars[ridingCarIndex]) {
+                        const activeCarPos = trainCars[ridingCarIndex].position;
+                        // Put player on roof (car Y + hover offset + roof height)
+                        currentPos.x = activeCarPos.x;
+                        currentPos.y = activeCarPos.y + 40; 
+                        currentPos.z = activeCarPos.z;
+                        
+                        velocity.set(0,0,0); // No relative movement
+                        canJump = true; // Allow jump to dismount
+                    }
+                }
+
+                // --- STANDARD MOVEMENT PHYSICS (If not riding) ---
+                if (!isRidingTrain) {
+                    velocity.x -= velocity.x * 10.0 * delta;
+                    velocity.z -= velocity.z * 10.0 * delta;
+                    velocity.y -= 9.8 * 60.0 * delta; 
+
+                    direction.z = Number( moveForward ) - Number( moveBackward );
+                    direction.x = Number( moveRight ) - Number( moveLeft );
+                    direction.normalize(); 
+
+                    const speedMult = isSprinting ? 25000.0 : 5000.0; 
+
+                    if ( moveForward || moveBackward ) velocity.z -= direction.z * speedMult * delta;
+                    if ( moveLeft || moveRight ) velocity.x -= direction.x * speedMult * delta;
+
+                    controls.moveRight( - velocity.x * delta );
+                    controls.moveForward( - velocity.z * delta );
+                    
+                    const towerBaseY = getElevation(0, 0);
+                    const deckHeight = 2450;
+                    
+                    // Elevator Update
+                    if (elevator) {
+                        const elevatorSpeed = 800;
+                        if (elevatorState === 1) { 
+                            elevator.position.y += elevatorSpeed * delta;
+                            if (elevator.position.y >= towerBaseY + deckHeight) {
+                                elevator.position.y = towerBaseY + deckHeight;
+                                elevatorState = 2; 
+                            }
+                        } else if (elevatorState === 3) { 
+                            elevator.position.y -= elevatorSpeed * delta;
+                            if (elevator.position.y <= towerBaseY + 2) {
+                                elevator.position.y = towerBaseY + 2;
+                                elevatorState = 0; 
+                            }
+                        }
+                    }
+
+                    // World Bounds
+                    if ( currentPos.x < -BOUNDARY_LIMIT ) { currentPos.x = -BOUNDARY_LIMIT; velocity.x = 0; }
+                    else if ( currentPos.x > BOUNDARY_LIMIT ) { currentPos.x = BOUNDARY_LIMIT; velocity.x = 0; }
+                    if ( currentPos.z < -BOUNDARY_LIMIT ) { currentPos.z = -BOUNDARY_LIMIT; velocity.z = 0; }
+                    else if ( currentPos.z > BOUNDARY_LIMIT ) { currentPos.z = BOUNDARY_LIMIT; velocity.z = 0; }
+
+                    let dx = currentPos.x, dz = currentPos.z;
+                    let dist = Math.sqrt(dx*dx + dz*dz);
+                    
+                    controls.getObject().position.y += ( velocity.y * delta );
+
+                    // Tower Collision Logics
+                    let relativeY = currentPos.y - towerBaseY;
+                    if (relativeY > 0 && relativeY < 2600 && dist < 180) {
+                        if (relativeY >= deckHeight - 10) {
+                            if (dist > 138) {
+                                let a = Math.atan2(dz, dx);
+                                currentPos.x = Math.cos(a) * 138; currentPos.z = Math.sin(a) * 138;
+                                dx = currentPos.x; dz = currentPos.z; dist = 138;
+                            }
+                        } else {
+                            let gRad = getTowerRadius(relativeY) * 0.98;
+                            if (dist > gRad - 2) {
+                                let a = Math.atan2(dz, dx);
+                                currentPos.x = Math.cos(a) * (gRad - 2); currentPos.z = Math.sin(a) * (gRad - 2);
+                                dx = currentPos.x; dz = currentPos.z; dist = gRad - 2;
+                            }
+                        }
+                    }
+
+                    // Floor Collision Calculation
+                    let targetFloor = getElevation(currentPos.x, currentPos.z);
+                    
+                    if (dist < 180) { 
+                        let rElev = -Infinity, dElev = -Infinity;
+                        let dRampO = getTowerRadius(relativeY) + 10; 
+                        if (dist > 40 && dist < dRampO) {
+                            let theta = Math.atan2(dz, dx); if (theta < 0) theta += Math.PI * 2;
+                            let frac = theta / (Math.PI * 2);
+                            let cN = Math.floor(relativeY / 300);
+                            let h1 = towerBaseY + Math.min(deckHeight, (cN - 1 + frac) * 300);
+                            let h2 = towerBaseY + Math.min(deckHeight, (cN + frac) * 300);
+                            let h3 = towerBaseY + Math.min(deckHeight, (cN + 1 + frac) * 300);
+                            let vH = [h1, h2, h3].filter(h => h <= currentPos.y + 25);
+                            if (vH.length > 0) rElev = Math.max(...vH);
+                        }
+                        if (relativeY > deckHeight - 30 && dist < 140 && dist > 38) dElev = towerBaseY + deckHeight;
+                        targetFloor = Math.max(targetFloor, rElev, dElev);
+                    }
+                    
+                    let onElev = false;
+                    const eUI = document.getElementById('elevator-ui');
+                    
+                    if (dist < 38) {
+                        targetFloor = Math.max(targetFloor, elevator.position.y);
+                        if (Math.abs(currentPos.y - elevator.position.y) < 40) eUI.style.display = 'block';
+                        else eUI.style.display = 'none';
+
+                        if (elevatorState === 3 && currentPos.y <= elevator.position.y + 20 && velocity.y <= 0) {
+                            currentPos.y = elevator.position.y + 10;
+                            velocity.y = 0; canJump = true; onElev = true;
+                        }
+                    } else {
+                        eUI.style.display = 'none';
+                    }
+                    
+                    // Apply Floor constraint
+                    if ( !onElev && controls.getObject().position.y < targetFloor + 10 ) {
+                        velocity.y = 0;
+                        controls.getObject().position.y = targetFloor + 10;
+                        canJump = true;
+                    }
+                }
+            }
+
+            prevTime = time;
+            renderer.render( scene, camera );
+        }
+    </script>
+</body>
+</html>
